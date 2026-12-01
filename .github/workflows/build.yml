@@ -7,386 +7,167 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 17
-      - uses: gradle/actions/setup-gradle@v3
+      - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.7
       - name: Crear proyecto y compilar
         run: |
-          cat > ".gitignore" <<'ISLA_EOF'
-          .gradle/
-          build/
-          local.properties
-          .idea/
-          *.iml
-          ISLA_EOF
-          cat > "README.md" <<'ISLA_EOF'
-          # IslaMoto
-
-          Isla de notificaciones para Android (probada en diseño para Moto G85). Sale desde la cámara, muestra el **logo de la app** que notifica y tiene reproductor para Spotify y otras apps de música.
-
-          ## Compilar sin PC (desde el celular)
-          1. Crea un repositorio en GitHub y sube este proyecto.
-          2. Pestaña **Actions** → **Compilar APK** → **Run workflow**.
-          3. Al terminar, entra a la ejecución y descarga **IslaMoto-apk** (ZIP). Descomprímelo en tu celular e instala `app-debug.apk` (permite «instalar apps desconocidas»).
-
-          ## Primer uso
-          1. Abre IslaMoto y concede: *acceso a notificaciones* y *mostrar sobre otras apps*.
-          2. Ajusta **Altura de la cámara** hasta que la isla quede centrada en el orificio.
-          3. Si Motorola la cierra: Ajustes → Apps → IslaMoto → Batería → *Sin restricciones*.
-
-          ## Qué hace
-          - Crece desde la cámara y deja libre el orificio (logo a la izquierda, texto a la derecha).
-          - Logo real de la app que envía la notificación.
-          - Música: logo + ecualizador; al tocar, reproductor con carátula, progreso y controles.
-          - Llamadas: se mantiene mientras suena. Tocar abre la notificación.
-          - Personalizable: tamaño, esquinas, colores, animación, duración.
-          ISLA_EOF
-          mkdir -p "app"
-          cat > "app/build.gradle.kts" <<'ISLA_EOF'
-          plugins {
-              id("com.android.application")
-              id("org.jetbrains.kotlin.android")
-          }
-
-          android {
-              namespace = "com.isla.moto"
-              compileSdk = 34
-              defaultConfig {
-                  applicationId = "com.isla.moto"
-                  minSdk = 29
-                  targetSdk = 34
-                  versionCode = 1
-                  versionName = "1.0"
-              }
-              compileOptions {
-                  sourceCompatibility = JavaVersion.VERSION_17
-                  targetCompatibility = JavaVersion.VERSION_17
-              }
-              kotlinOptions { jvmTarget = "17" }
-          }
-          ISLA_EOF
-          mkdir -p "app/src/main"
-          cat > "app/src/main/AndroidManifest.xml" <<'ISLA_EOF'
-          <?xml version="1.0" encoding="utf-8"?>
-          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-              <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
-              <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"/>
-
-              <application
-                  android:label="IslaMoto"
-                  android:icon="@drawable/ic_launcher"
-                  android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar">
-
-                  <activity android:name=".MainActivity" android:exported="true">
-                      <intent-filter>
-                          <action android:name="android.intent.action.MAIN"/>
-                          <category android:name="android.intent.category.LAUNCHER"/>
-                      </intent-filter>
-                  </activity>
-
-                  <service
-                      android:name=".IslandListener"
-                      android:label="IslaMoto"
-                      android:exported="true"
-                      android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
-                      <intent-filter>
-                          <action android:name="android.service.notification.NotificationListenerService"/>
-                      </intent-filter>
-                  </service>
-              </application>
-          </manifest>
-          ISLA_EOF
-          mkdir -p "app/src/main/java/com/isla/moto"
-          cat > "app/src/main/java/com/isla/moto/IslandListener.kt" <<'ISLA_EOF'
-          package com.isla.moto
-
-          import android.app.Notification
-          import android.os.Handler
-          import android.os.Looper
-          import android.provider.Settings
-          import android.service.notification.NotificationListenerService
-          import android.service.notification.StatusBarNotification
-
-          class IslandListener : NotificationListenerService() {
-              private lateinit var overlay: IslandOverlay
-              private lateinit var prefs: IslandPrefs
-              private val main = Handler(Looper.getMainLooper())
-              private var media: MediaWatcher? = null
-
-              override fun onCreate() {
-                  super.onCreate()
-                  overlay = IslandOverlay(this)
-                  prefs = IslandPrefs(this)
-              }
-
-              override fun onListenerConnected() {
-                  media = MediaWatcher(this) { c -> main.post { overlay.setMedia(c) } }.also { it.start() }
-              }
-
-              override fun onListenerDisconnected() { media?.stop() }
-
-              override fun onNotificationPosted(sbn: StatusBarNotification) {
-                  if (!Settings.canDrawOverlays(this) || sbn.packageName == packageName) return
-                  val n = sbn.notification
-                  if (n.category == Notification.CATEGORY_TRANSPORT) return // lo muestra el reproductor
-                  val isCall = n.category == Notification.CATEGORY_CALL
-                  if (sbn.isOngoing && !isCall) return
-                  if (n.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
-                  val allowed = prefs.allowed
-                  if (allowed.isNotEmpty() && sbn.packageName !in allowed) return
-
-                  val title = n.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: return
-                  val text = n.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString() ?: ""
-                  // Logo real de la app que notifica (si no se puede, usa el icono pequeño de la notificación)
-                  val logo = overlay.appIcon(sbn.packageName) ?: n.smallIcon?.loadDrawable(this)
-                  main.post { overlay.showMessage(logo, title, text, n.contentIntent, isCall) }
-              }
-
-              override fun onNotificationRemoved(sbn: StatusBarNotification) {
-                  if (sbn.notification.category == Notification.CATEGORY_CALL) main.post { overlay.clearMessage() }
-              }
-          }
-          ISLA_EOF
-          mkdir -p "app/src/main/java/com/isla/moto"
-          cat > "app/src/main/java/com/isla/moto/IslandOverlay.kt" <<'ISLA_EOF'
-          package com.isla.moto
-
-          import android.animation.ObjectAnimator
-          import android.app.PendingIntent
-          import android.content.Context
-          import android.content.res.ColorStateList
-          import android.graphics.PixelFormat
-          import android.graphics.Typeface
-          import android.graphics.drawable.BitmapDrawable
-          import android.graphics.drawable.Drawable
-          import android.graphics.drawable.GradientDrawable
-          import android.media.MediaMetadata
-          import android.media.session.MediaController
-          import android.media.session.PlaybackState
-          import android.os.Handler
-          import android.os.Looper
-          import android.os.SystemClock
-          import android.text.TextUtils
-          import android.view.Gravity
-          import android.view.View
-          import android.view.ViewGroup.LayoutParams.MATCH_PARENT
-          import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
-          import android.view.WindowManager
-          import android.view.animation.DecelerateInterpolator
-          import android.view.animation.OvershootInterpolator
-          import android.widget.FrameLayout
-          import android.widget.ImageView
-          import android.widget.LinearLayout
-          import android.widget.ProgressBar
-          import android.widget.TextView
-
-          /**
-           * Isla que nace de la cámara: se centra en el orificio, deja libre el centro
-           * (logo de la app a la izquierda, texto a la derecha) y se expande desde ahí.
-           */
-          class IslandOverlay(private val ctx: Context) {
-              private val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-              private val prefs = IslandPrefs(ctx)
-              private val h = Handler(Looper.getMainLooper())
-              private val dens = ctx.resources.displayMetrics.density
-              private fun px(v: Int) = (v * dens).toInt()
-
-              private var root: LinearLayout? = null
-              private var mode = 0 // 0 nada, 1 mensaje, 2 música compacta, 3 reproductor abierto
-              private var mc: MediaController? = null
-              private val cb = object : MediaController.Callback() {
-                  override fun onMetadataChanged(metadata: MediaMetadata?) = refreshMedia()
-                  override fun onPlaybackStateChanged(state: PlaybackState?) = refreshMedia()
-              }
-
-              /** Logo real de la app (el mismo del lanzador). */
-              fun appIcon(pkg: String): Drawable? =
-                  runCatching { ctx.packageManager.getApplicationIcon(pkg) }.getOrNull()
-
-              // ---------------- Mensajes ----------------
-              fun showMessage(logo: Drawable?, title: String, text: String, tap: PendingIntent?, persistent: Boolean = false) {
-                  mode = 1
-                  h.removeCallbacksAndMessages(null)
-                  val tv = textView(if (text.isBlank()) title else "$title · $text")
-                  present(compact(logo, tv, Gravity.START), false) {
-                      runCatching { tap?.send() }
-                      dismiss { refreshMedia() }
-                  }
-                  if (!persistent) h.postDelayed({ dismiss { refreshMedia() } }, prefs.duration * 1000L)
-              }
-
-              fun clearMessage() { if (mode == 1) dismiss { refreshMedia() } }
-
-              // ---------------- Música ----------------
-              fun setMedia(c: MediaController?) {
-                  mc?.unregisterCallback(cb)
-                  mc = c
-                  c?.registerCallback(cb)
-                  refreshMedia()
-              }
-
-              private fun refreshMedia() {
-                  if (mode == 1) return
-                  val c = mc
-                  if (c == null) { if (mode == 2) dismiss(); return }
-                  val playing = c.playbackState?.state == PlaybackState.STATE_PLAYING
-                  when (mode) {
-                      3 -> openPlayer(c, false)
-                      0 -> if (playing) showCompactMedia(c)
-                      2 -> if (!playing) dismiss()
-                  }
-              }
-
-              private fun showCompactMedia(c: MediaController) {
-                  mode = 2
-                  present(compact(appIcon(c.packageName), eqView(), Gravity.END), false) { openPlayer(c, true) }
-              }
-
-              private fun openPlayer(c: MediaController, animate: Boolean) {
-                  mode = 3
-                  h.removeCallbacksAndMessages(null)
-                  val m = c.metadata
-                  val playing = c.playbackState?.state == PlaybackState.STATE_PLAYING
-                  val col = prefs.textColor
-                  val cover = m?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART) ?: m?.getBitmap(MediaMetadata.METADATA_KEY_ART)
-                  val art = logoView(if (cover != null) BitmapDrawable(ctx.resources, cover) else appIcon(c.packageName), 12)
-
-                  val head = LinearLayout(ctx).apply {
-                      gravity = Gravity.CENTER_VERTICAL
-                      addView(art, LinearLayout.LayoutParams(px(46), px(46)))
-                      addView(LinearLayout(ctx).apply {
-                          orientation = LinearLayout.VERTICAL
-                          addView(textView(m?.getString(MediaMetadata.METADATA_KEY_TITLE) ?: "Reproduciendo", 15f, true))
-                          addView(textView(m?.getString(MediaMetadata.METADATA_KEY_ARTIST) ?: "", 12f, false, 0.7f))
-                      }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { leftMargin = px(12) })
-                      addView(logoView(appIcon(c.packageName), 6), LinearLayout.LayoutParams(px(20), px(20)))
-                  }
-
-                  val dur = m?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L
-                  val bar = ProgressBar(ctx, null, android.R.attr.progressBarStyleHorizontal).apply {
-                      max = 1000
-                      progressTintList = ColorStateList.valueOf(col)
-                      progressBackgroundTintList = ColorStateList.valueOf((col and 0x00FFFFFF) or 0x44000000)
-                  }
-
-                  fun btn(t: String, a: () -> Unit) = TextView(ctx).apply {
-                      text = t; textSize = 24f; setTextColor(col); gravity = Gravity.CENTER
-                      setOnClickListener { a() }
-                  }
-                  val tc = c.transportControls
-                  val row = LinearLayout(ctx).apply {
-                      gravity = Gravity.CENTER
-                      addView(btn("⏮") { tc.skipToPrevious() }, LinearLayout.LayoutParams(px(64), px(44)))
-                      addView(btn(if (playing) "⏸" else "▶") { if (playing) tc.pause() else tc.play() },
-                          LinearLayout.LayoutParams(px(64), px(44)))
-                      addView(btn("⏭") { tc.skipToNext() }, LinearLayout.LayoutParams(px(64), px(44)))
-                  }
-
-                  val v = LinearLayout(ctx).apply {
-                      orientation = LinearLayout.VERTICAL
-                      setPadding(px(16), px(prefs.height / 2 + 14), px(16), px(8)) // deja libre la cámara
-                      addView(head)
-                      addView(bar, LinearLayout.LayoutParams(MATCH_PARENT, px(4)).apply { topMargin = px(14); bottomMargin = px(4) })
-                      addView(row)
-                  }
-                  head.setOnClickListener { if (playing) showCompactMedia(c) else dismiss() }
-                  present(v, true, animate)
-
-                  fun position(): Long {
-                      val s = c.playbackState ?: return 0L
-                      if (s.state != PlaybackState.STATE_PLAYING) return s.position
-                      return s.position + ((SystemClock.elapsedRealtime() - s.lastPositionUpdateTime) * s.playbackSpeed).toLong()
-                  }
-                  val tick = object : Runnable {
-                      override fun run() {
-                          if (dur > 0) bar.progress = (position() * 1000 / dur).toInt().coerceIn(0, 1000)
-                          h.postDelayed(this, 500)
-                      }
-                  }
-                  h.post(tick)
-              }
-
-              // ---------------- Vistas ----------------
-              private fun compact(logo: Drawable?, right: View, rightGravity: Int): LinearLayout = LinearLayout(ctx).apply {
-                  orientation = LinearLayout.HORIZONTAL
-                  gravity = Gravity.CENTER_VERTICAL
-                  setPadding(px(10), 0, px(10), 0)
-                  val l = FrameLayout(ctx)
-                  l.addView(logoView(logo, 7), FrameLayout.LayoutParams(px(26), px(26), Gravity.START or Gravity.CENTER_VERTICAL))
-                  val r = FrameLayout(ctx)
-                  r.addView(right, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, rightGravity or Gravity.CENTER_VERTICAL))
-                  addView(l, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f))
-                  addView(View(ctx), LinearLayout.LayoutParams(px(prefs.gap), 1)) // hueco de la cámara
-                  addView(r, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f))
-              }
-
-              private fun logoView(dr: Drawable?, radius: Int) = ImageView(ctx).apply {
-                  setImageDrawable(dr)
-                  scaleType = ImageView.ScaleType.CENTER_CROP
-                  background = GradientDrawable().apply { cornerRadius = px(radius).toFloat(); setColor(0) }
-                  clipToOutline = true
-              }
-
-              private fun textView(t: String, size: Float = 13f, bold: Boolean = false, a: Float = 1f) = TextView(ctx).apply {
-                  text = t; textSize = size; setTextColor(prefs.textColor); alpha = a
-                  maxLines = 1; ellipsize = TextUtils.TruncateAt.END
-                  if (bold) typeface = Typeface.DEFAULT_BOLD
-              }
-
-              private fun eqView() = LinearLayout(ctx).apply {
-                  for (i in 0 until 3) {
-                      val bar = View(ctx).apply { setBackgroundColor(0xFF1ED760.toInt()); pivotY = px(12).toFloat() }
-                      addView(bar, LinearLayout.LayoutParams(px(3), px(12)).apply { leftMargin = if (i > 0) px(2) else 0 })
-                      val a = ObjectAnimator.ofFloat(bar, "scaleY", 0.25f, 1f).apply {
-                          duration = 380L + i * 130L
-                          repeatCount = ObjectAnimator.INFINITE
-                          repeatMode = ObjectAnimator.REVERSE
-                          start()
-                      }
-                      bar.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
-                          override fun onViewAttachedToWindow(v: View) {}
-                          override fun onViewDetachedFromWindow(v: View) { a.cancel() }
-                      })
-                  }
-              }
-
-              // ---------------- Ventana y animación ----------------
-              private fun present(v: LinearLayout, expanded: Boolean, animate: Boolean = true, onTap: (() -> Unit)? = null) {
-                  val w = if (expanded) minOf(prefs.width + 70, 360) else prefs.width
-                  v.background = GradientDrawable().apply {
-                      setColor(prefs.bgColor)
-                      cornerRadius = px(if (expanded) maxOf(prefs.radius, 20) else prefs.radius).toFloat()
-                  }
-                  onTap?.let { t -> v.setOnClickListener { t() } }
-                  val lp = WindowManager.LayoutParams(
-                      px(w), if (expanded) WRAP_CONTENT else px(prefs.height),
-                      WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                          WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                          WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-                      PixelFormat.TRANSLUCENT
-                  ).apply {
-                      gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-                      y = px(prefs.camY - prefs.height / 2) // centrada en la cámara
-                  }
-                  hideNow()
-                  wm.addView(v, lp)
-                  root = v
-                  if (!animate) return
-
-                  // Crece desde el punto de la cámara
-                  val camSize = px(16).toFloat()
-                  v.pivotX = px(w) / 2f
-                  v.pivotY = px(prefs.height) / 2f
-                  v.scaleX = camSize / px(w)
-                  v.scaleY = if (prefs.anim == 1) 1f else camSize / px(prefs.height)
-                  v.animate().scaleX(1f).scaleY(1f)
-                      .setDuration(if (prefs.anim == 2) 450L else 320L)
-                      .setInterpolator(if (prefs.anim == 2) OvershootInterpolator(1.6f) else DecelerateInterpolator())
-                      .start()
-                  for (i in 0 until v.childCount) {
-                      v.getChildAt(i).apply { alpha = 0f; animate().alpha(1f).setSta
+          base64 -d <<'B64' | tar xz
+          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
+          SZIkSZIkSZKk/x39B/267hgAyAAA
+          B64
+          gradle assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: IslaMoto-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+# FIN
