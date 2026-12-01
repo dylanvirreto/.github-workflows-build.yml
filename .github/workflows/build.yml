@@ -1,1 +1,392 @@
+name: Compilar IslaMoto
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: 8.7
+      - name: Crear proyecto y compilar
+        run: |
+          cat > ".gitignore" <<'ISLA_EOF'
+          .gradle/
+          build/
+          local.properties
+          .idea/
+          *.iml
+          ISLA_EOF
+          cat > "README.md" <<'ISLA_EOF'
+          # IslaMoto
 
+          Isla de notificaciones para Android (probada en diseño para Moto G85). Sale desde la cámara, muestra el **logo de la app** que notifica y tiene reproductor para Spotify y otras apps de música.
+
+          ## Compilar sin PC (desde el celular)
+          1. Crea un repositorio en GitHub y sube este proyecto.
+          2. Pestaña **Actions** → **Compilar APK** → **Run workflow**.
+          3. Al terminar, entra a la ejecución y descarga **IslaMoto-apk** (ZIP). Descomprímelo en tu celular e instala `app-debug.apk` (permite «instalar apps desconocidas»).
+
+          ## Primer uso
+          1. Abre IslaMoto y concede: *acceso a notificaciones* y *mostrar sobre otras apps*.
+          2. Ajusta **Altura de la cámara** hasta que la isla quede centrada en el orificio.
+          3. Si Motorola la cierra: Ajustes → Apps → IslaMoto → Batería → *Sin restricciones*.
+
+          ## Qué hace
+          - Crece desde la cámara y deja libre el orificio (logo a la izquierda, texto a la derecha).
+          - Logo real de la app que envía la notificación.
+          - Música: logo + ecualizador; al tocar, reproductor con carátula, progreso y controles.
+          - Llamadas: se mantiene mientras suena. Tocar abre la notificación.
+          - Personalizable: tamaño, esquinas, colores, animación, duración.
+          ISLA_EOF
+          mkdir -p "app"
+          cat > "app/build.gradle.kts" <<'ISLA_EOF'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+
+          android {
+              namespace = "com.isla.moto"
+              compileSdk = 34
+              defaultConfig {
+                  applicationId = "com.isla.moto"
+                  minSdk = 29
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = "17" }
+          }
+          ISLA_EOF
+          mkdir -p "app/src/main"
+          cat > "app/src/main/AndroidManifest.xml" <<'ISLA_EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
+              <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"/>
+
+              <application
+                  android:label="IslaMoto"
+                  android:icon="@drawable/ic_launcher"
+                  android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar">
+
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+
+                  <service
+                      android:name=".IslandListener"
+                      android:label="IslaMoto"
+                      android:exported="true"
+                      android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+                      <intent-filter>
+                          <action android:name="android.service.notification.NotificationListenerService"/>
+                      </intent-filter>
+                  </service>
+              </application>
+          </manifest>
+          ISLA_EOF
+          mkdir -p "app/src/main/java/com/isla/moto"
+          cat > "app/src/main/java/com/isla/moto/IslandListener.kt" <<'ISLA_EOF'
+          package com.isla.moto
+
+          import android.app.Notification
+          import android.os.Handler
+          import android.os.Looper
+          import android.provider.Settings
+          import android.service.notification.NotificationListenerService
+          import android.service.notification.StatusBarNotification
+
+          class IslandListener : NotificationListenerService() {
+              private lateinit var overlay: IslandOverlay
+              private lateinit var prefs: IslandPrefs
+              private val main = Handler(Looper.getMainLooper())
+              private var media: MediaWatcher? = null
+
+              override fun onCreate() {
+                  super.onCreate()
+                  overlay = IslandOverlay(this)
+                  prefs = IslandPrefs(this)
+              }
+
+              override fun onListenerConnected() {
+                  media = MediaWatcher(this) { c -> main.post { overlay.setMedia(c) } }.also { it.start() }
+              }
+
+              override fun onListenerDisconnected() { media?.stop() }
+
+              override fun onNotificationPosted(sbn: StatusBarNotification) {
+                  if (!Settings.canDrawOverlays(this) || sbn.packageName == packageName) return
+                  val n = sbn.notification
+                  if (n.category == Notification.CATEGORY_TRANSPORT) return // lo muestra el reproductor
+                  val isCall = n.category == Notification.CATEGORY_CALL
+                  if (sbn.isOngoing && !isCall) return
+                  if (n.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
+                  val allowed = prefs.allowed
+                  if (allowed.isNotEmpty() && sbn.packageName !in allowed) return
+
+                  val title = n.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: return
+                  val text = n.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString() ?: ""
+                  // Logo real de la app que notifica (si no se puede, usa el icono pequeño de la notificación)
+                  val logo = overlay.appIcon(sbn.packageName) ?: n.smallIcon?.loadDrawable(this)
+                  main.post { overlay.showMessage(logo, title, text, n.contentIntent, isCall) }
+              }
+
+              override fun onNotificationRemoved(sbn: StatusBarNotification) {
+                  if (sbn.notification.category == Notification.CATEGORY_CALL) main.post { overlay.clearMessage() }
+              }
+          }
+          ISLA_EOF
+          mkdir -p "app/src/main/java/com/isla/moto"
+          cat > "app/src/main/java/com/isla/moto/IslandOverlay.kt" <<'ISLA_EOF'
+          package com.isla.moto
+
+          import android.animation.ObjectAnimator
+          import android.app.PendingIntent
+          import android.content.Context
+          import android.content.res.ColorStateList
+          import android.graphics.PixelFormat
+          import android.graphics.Typeface
+          import android.graphics.drawable.BitmapDrawable
+          import android.graphics.drawable.Drawable
+          import android.graphics.drawable.GradientDrawable
+          import android.media.MediaMetadata
+          import android.media.session.MediaController
+          import android.media.session.PlaybackState
+          import android.os.Handler
+          import android.os.Looper
+          import android.os.SystemClock
+          import android.text.TextUtils
+          import android.view.Gravity
+          import android.view.View
+          import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+          import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+          import android.view.WindowManager
+          import android.view.animation.DecelerateInterpolator
+          import android.view.animation.OvershootInterpolator
+          import android.widget.FrameLayout
+          import android.widget.ImageView
+          import android.widget.LinearLayout
+          import android.widget.ProgressBar
+          import android.widget.TextView
+
+          /**
+           * Isla que nace de la cámara: se centra en el orificio, deja libre el centro
+           * (logo de la app a la izquierda, texto a la derecha) y se expande desde ahí.
+           */
+          class IslandOverlay(private val ctx: Context) {
+              private val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+              private val prefs = IslandPrefs(ctx)
+              private val h = Handler(Looper.getMainLooper())
+              private val dens = ctx.resources.displayMetrics.density
+              private fun px(v: Int) = (v * dens).toInt()
+
+              private var root: LinearLayout? = null
+              private var mode = 0 // 0 nada, 1 mensaje, 2 música compacta, 3 reproductor abierto
+              private var mc: MediaController? = null
+              private val cb = object : MediaController.Callback() {
+                  override fun onMetadataChanged(metadata: MediaMetadata?) = refreshMedia()
+                  override fun onPlaybackStateChanged(state: PlaybackState?) = refreshMedia()
+              }
+
+              /** Logo real de la app (el mismo del lanzador). */
+              fun appIcon(pkg: String): Drawable? =
+                  runCatching { ctx.packageManager.getApplicationIcon(pkg) }.getOrNull()
+
+              // ---------------- Mensajes ----------------
+              fun showMessage(logo: Drawable?, title: String, text: String, tap: PendingIntent?, persistent: Boolean = false) {
+                  mode = 1
+                  h.removeCallbacksAndMessages(null)
+                  val tv = textView(if (text.isBlank()) title else "$title · $text")
+                  present(compact(logo, tv, Gravity.START), false) {
+                      runCatching { tap?.send() }
+                      dismiss { refreshMedia() }
+                  }
+                  if (!persistent) h.postDelayed({ dismiss { refreshMedia() } }, prefs.duration * 1000L)
+              }
+
+              fun clearMessage() { if (mode == 1) dismiss { refreshMedia() } }
+
+              // ---------------- Música ----------------
+              fun setMedia(c: MediaController?) {
+                  mc?.unregisterCallback(cb)
+                  mc = c
+                  c?.registerCallback(cb)
+                  refreshMedia()
+              }
+
+              private fun refreshMedia() {
+                  if (mode == 1) return
+                  val c = mc
+                  if (c == null) { if (mode == 2) dismiss(); return }
+                  val playing = c.playbackState?.state == PlaybackState.STATE_PLAYING
+                  when (mode) {
+                      3 -> openPlayer(c, false)
+                      0 -> if (playing) showCompactMedia(c)
+                      2 -> if (!playing) dismiss()
+                  }
+              }
+
+              private fun showCompactMedia(c: MediaController) {
+                  mode = 2
+                  present(compact(appIcon(c.packageName), eqView(), Gravity.END), false) { openPlayer(c, true) }
+              }
+
+              private fun openPlayer(c: MediaController, animate: Boolean) {
+                  mode = 3
+                  h.removeCallbacksAndMessages(null)
+                  val m = c.metadata
+                  val playing = c.playbackState?.state == PlaybackState.STATE_PLAYING
+                  val col = prefs.textColor
+                  val cover = m?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART) ?: m?.getBitmap(MediaMetadata.METADATA_KEY_ART)
+                  val art = logoView(if (cover != null) BitmapDrawable(ctx.resources, cover) else appIcon(c.packageName), 12)
+
+                  val head = LinearLayout(ctx).apply {
+                      gravity = Gravity.CENTER_VERTICAL
+                      addView(art, LinearLayout.LayoutParams(px(46), px(46)))
+                      addView(LinearLayout(ctx).apply {
+                          orientation = LinearLayout.VERTICAL
+                          addView(textView(m?.getString(MediaMetadata.METADATA_KEY_TITLE) ?: "Reproduciendo", 15f, true))
+                          addView(textView(m?.getString(MediaMetadata.METADATA_KEY_ARTIST) ?: "", 12f, false, 0.7f))
+                      }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { leftMargin = px(12) })
+                      addView(logoView(appIcon(c.packageName), 6), LinearLayout.LayoutParams(px(20), px(20)))
+                  }
+
+                  val dur = m?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L
+                  val bar = ProgressBar(ctx, null, android.R.attr.progressBarStyleHorizontal).apply {
+                      max = 1000
+                      progressTintList = ColorStateList.valueOf(col)
+                      progressBackgroundTintList = ColorStateList.valueOf((col and 0x00FFFFFF) or 0x44000000)
+                  }
+
+                  fun btn(t: String, a: () -> Unit) = TextView(ctx).apply {
+                      text = t; textSize = 24f; setTextColor(col); gravity = Gravity.CENTER
+                      setOnClickListener { a() }
+                  }
+                  val tc = c.transportControls
+                  val row = LinearLayout(ctx).apply {
+                      gravity = Gravity.CENTER
+                      addView(btn("⏮") { tc.skipToPrevious() }, LinearLayout.LayoutParams(px(64), px(44)))
+                      addView(btn(if (playing) "⏸" else "▶") { if (playing) tc.pause() else tc.play() },
+                          LinearLayout.LayoutParams(px(64), px(44)))
+                      addView(btn("⏭") { tc.skipToNext() }, LinearLayout.LayoutParams(px(64), px(44)))
+                  }
+
+                  val v = LinearLayout(ctx).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(px(16), px(prefs.height / 2 + 14), px(16), px(8)) // deja libre la cámara
+                      addView(head)
+                      addView(bar, LinearLayout.LayoutParams(MATCH_PARENT, px(4)).apply { topMargin = px(14); bottomMargin = px(4) })
+                      addView(row)
+                  }
+                  head.setOnClickListener { if (playing) showCompactMedia(c) else dismiss() }
+                  present(v, true, animate)
+
+                  fun position(): Long {
+                      val s = c.playbackState ?: return 0L
+                      if (s.state != PlaybackState.STATE_PLAYING) return s.position
+                      return s.position + ((SystemClock.elapsedRealtime() - s.lastPositionUpdateTime) * s.playbackSpeed).toLong()
+                  }
+                  val tick = object : Runnable {
+                      override fun run() {
+                          if (dur > 0) bar.progress = (position() * 1000 / dur).toInt().coerceIn(0, 1000)
+                          h.postDelayed(this, 500)
+                      }
+                  }
+                  h.post(tick)
+              }
+
+              // ---------------- Vistas ----------------
+              private fun compact(logo: Drawable?, right: View, rightGravity: Int): LinearLayout = LinearLayout(ctx).apply {
+                  orientation = LinearLayout.HORIZONTAL
+                  gravity = Gravity.CENTER_VERTICAL
+                  setPadding(px(10), 0, px(10), 0)
+                  val l = FrameLayout(ctx)
+                  l.addView(logoView(logo, 7), FrameLayout.LayoutParams(px(26), px(26), Gravity.START or Gravity.CENTER_VERTICAL))
+                  val r = FrameLayout(ctx)
+                  r.addView(right, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, rightGravity or Gravity.CENTER_VERTICAL))
+                  addView(l, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f))
+                  addView(View(ctx), LinearLayout.LayoutParams(px(prefs.gap), 1)) // hueco de la cámara
+                  addView(r, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f))
+              }
+
+              private fun logoView(dr: Drawable?, radius: Int) = ImageView(ctx).apply {
+                  setImageDrawable(dr)
+                  scaleType = ImageView.ScaleType.CENTER_CROP
+                  background = GradientDrawable().apply { cornerRadius = px(radius).toFloat(); setColor(0) }
+                  clipToOutline = true
+              }
+
+              private fun textView(t: String, size: Float = 13f, bold: Boolean = false, a: Float = 1f) = TextView(ctx).apply {
+                  text = t; textSize = size; setTextColor(prefs.textColor); alpha = a
+                  maxLines = 1; ellipsize = TextUtils.TruncateAt.END
+                  if (bold) typeface = Typeface.DEFAULT_BOLD
+              }
+
+              private fun eqView() = LinearLayout(ctx).apply {
+                  for (i in 0 until 3) {
+                      val bar = View(ctx).apply { setBackgroundColor(0xFF1ED760.toInt()); pivotY = px(12).toFloat() }
+                      addView(bar, LinearLayout.LayoutParams(px(3), px(12)).apply { leftMargin = if (i > 0) px(2) else 0 })
+                      val a = ObjectAnimator.ofFloat(bar, "scaleY", 0.25f, 1f).apply {
+                          duration = 380L + i * 130L
+                          repeatCount = ObjectAnimator.INFINITE
+                          repeatMode = ObjectAnimator.REVERSE
+                          start()
+                      }
+                      bar.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                          override fun onViewAttachedToWindow(v: View) {}
+                          override fun onViewDetachedFromWindow(v: View) { a.cancel() }
+                      })
+                  }
+              }
+
+              // ---------------- Ventana y animación ----------------
+              private fun present(v: LinearLayout, expanded: Boolean, animate: Boolean = true, onTap: (() -> Unit)? = null) {
+                  val w = if (expanded) minOf(prefs.width + 70, 360) else prefs.width
+                  v.background = GradientDrawable().apply {
+                      setColor(prefs.bgColor)
+                      cornerRadius = px(if (expanded) maxOf(prefs.radius, 20) else prefs.radius).toFloat()
+                  }
+                  onTap?.let { t -> v.setOnClickListener { t() } }
+                  val lp = WindowManager.LayoutParams(
+                      px(w), if (expanded) WRAP_CONTENT else px(prefs.height),
+                      WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                          WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                          WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                      PixelFormat.TRANSLUCENT
+                  ).apply {
+                      gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                      y = px(prefs.camY - prefs.height / 2) // centrada en la cámara
+                  }
+                  hideNow()
+                  wm.addView(v, lp)
+                  root = v
+                  if (!animate) return
+
+                  // Crece desde el punto de la cámara
+                  val camSize = px(16).toFloat()
+                  v.pivotX = px(w) / 2f
+                  v.pivotY = px(prefs.height) / 2f
+                  v.scaleX = camSize / px(w)
+                  v.scaleY = if (prefs.anim == 1) 1f else camSize / px(prefs.height)
+                  v.animate().scaleX(1f).scaleY(1f)
+                      .setDuration(if (prefs.anim == 2) 450L else 320L)
+                      .setInterpolator(if (prefs.anim == 2) OvershootInterpolator(1.6f) else DecelerateInterpolator())
+                      .start()
+                  for (i in 0 until v.childCount) {
+                      v.getChildAt(i).apply { alpha = 0f; animate().alpha(1f).setSta
